@@ -1,9 +1,13 @@
+from datetime import datetime
 from io import BytesIO
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from openpyxl.utils import get_column_letter
 import streamlit as st
+
+TZ_CANARIAS = ZoneInfo("Atlantic/Canary")
 
 st.set_page_config(page_title="Informe Deuda Crédito y Contado", layout="wide")
 st.title("Informe de Deuda: Crédito y Contado")
@@ -51,13 +55,14 @@ def date_column_config(df: pd.DataFrame) -> dict:
 
 
 @st.cache_data(ttl=300)
-def load_drive_excel(file_id: str, cache_buster: int) -> bytes:
+def load_drive_excel(file_id: str, cache_buster: int) -> tuple[bytes, str]:
     url = f"https://drive.google.com/uc?export=download&id={file_id}"
     with pd.io.common.urlopen(url) as resp:
         data = resp.read()
 
     if data.startswith(b"PK"):
-        return data
+        fetched_at = datetime.now(TZ_CANARIAS).strftime("%d/%m/%Y %H:%M")
+        return data, fetched_at
     if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
         raise ValueError("El archivo en Drive es un .xls antiguo (no .xlsx); guárdalo como .xlsx.")
     raise ValueError(
@@ -165,6 +170,8 @@ with st.sidebar:
 
     credito_bytes = None
     contado_bytes = None
+    credito_fetched_at = None
+    contado_fetched_at = None
 
     if modo == "Google Drive (automático)":
         if st.button("Actualizar desde Drive ahora"):
@@ -174,21 +181,28 @@ with st.sidebar:
 
         if credito_id:
             try:
-                credito_bytes = load_drive_excel(credito_id, st.session_state.drive_refresh)
+                credito_bytes, credito_fetched_at = load_drive_excel(credito_id, st.session_state.drive_refresh)
             except Exception as e:
                 st.error(f"Error cargando Crédito desde Drive: {e}")
         if contado_id:
             try:
-                contado_bytes = load_drive_excel(contado_id, st.session_state.drive_refresh)
+                contado_bytes, contado_fetched_at = load_drive_excel(contado_id, st.session_state.drive_refresh)
             except Exception as e:
                 st.error(f"Error cargando Contado desde Drive: {e}")
     else:
         up_cred = st.file_uploader("Excel Crédito (.xlsx)", type=["xlsx"], key="up_cred")
         up_cont = st.file_uploader("Excel Contado (.xlsx)", type=["xlsx"], key="up_cont")
+        now_manual = datetime.now(TZ_CANARIAS).strftime("%d/%m/%Y %H:%M")
         if up_cred:
             credito_bytes = up_cred.getvalue()
+            credito_fetched_at = now_manual
         if up_cont:
             contado_bytes = up_cont.getvalue()
+            contado_fetched_at = now_manual
+
+    ultima_sync = max([t for t in (credito_fetched_at, contado_fetched_at) if t], default=None)
+    if ultima_sync:
+        st.caption(f"Última actualización (Canarias): {ultima_sync}")
 
     export_sidebar_slot = st.container()
 
@@ -206,6 +220,13 @@ with tab_credito:
         except Exception as e:
             st.error(f"Error al procesar Crédito: {e}")
             st.stop()
+
+        max_f_cred = df_c["Fecha Factura"].max()
+        max_f_txt = max_f_cred.strftime("%d/%m/%Y") if pd.notna(max_f_cred) else "—"
+        st.caption(
+            f"Última fecha de factura en archivo: **{max_f_txt}** · "
+            f"Lectura: **{credito_fetched_at or '—'}** (Canarias)"
+        )
 
         with st.expander("Filtros Crédito", expanded=True):
             c1, c2, c3, c4, c5 = st.columns(5)
@@ -339,6 +360,13 @@ with tab_contado:
         except Exception as e:
             st.error(f"Error al procesar Contado: {e}")
             st.stop()
+
+        max_f_ct = df_ct["Fecha Último Movimiento / Factura"].max()
+        max_ct_txt = max_f_ct.strftime("%d/%m/%Y") if pd.notna(max_f_ct) else "—"
+        st.caption(
+            f"Último movimiento en archivo: **{max_ct_txt}** · "
+            f"Lectura: **{contado_fetched_at or '—'}** (Canarias)"
+        )
 
         with st.expander("Filtros Contado", expanded=True):
             f1, f2, f3, f4 = st.columns(4)
