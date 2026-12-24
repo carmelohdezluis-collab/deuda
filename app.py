@@ -2,6 +2,7 @@ from io import BytesIO
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from openpyxl.utils import get_column_letter
 import streamlit as st
 
 st.set_page_config(page_title="Informe Deuda Crédito y Contado", layout="wide")
@@ -97,7 +98,44 @@ def build_excel_report(sheets: dict[str, pd.DataFrame]) -> bytes:
     output = BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         for name, frame in sheets.items():
-            frame.to_excel(writer, sheet_name=name[:31], index=False)
+            sheet_name = name[:31]
+            df_export = frame.copy()
+
+            for col in df_export.columns:
+                if pd.api.types.is_datetime64_any_dtype(df_export[col]):
+                    series_dt = df_export[col]
+                    if getattr(series_dt.dt, "tz", None) is not None:
+                        series_dt = series_dt.dt.tz_localize(None)
+                    df_export[col] = series_dt.dt.normalize()
+
+            df_export.to_excel(writer, sheet_name=sheet_name, index=False)
+            ws = writer.sheets[sheet_name]
+            ws.freeze_panes = "A2"
+            if ws.max_row > 1 and ws.max_column > 0:
+                ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+
+            for cell in ws[1]:
+                cell.font = cell.font.copy(bold=True)
+
+            for col_idx, col_name in enumerate(df_export.columns, start=1):
+                col_letter = get_column_letter(col_idx)
+                col_lower = str(col_name).lower()
+                is_money = any(k in col_lower for k in ("saldo", "deuda", "abono", "vencida", "€"))
+                is_date = "fecha" in col_lower
+
+                max_len = len(str(col_name))
+                for row_idx in range(2, ws.max_row + 1):
+                    cell = ws.cell(row=row_idx, column=col_idx)
+                    val = cell.value
+                    if val is not None:
+                        max_len = max(max_len, len(str(val)))
+                    if is_money and isinstance(val, (int, float, np.number)):
+                        cell.number_format = "#,##0.00"
+                    elif is_date and hasattr(val, "year"):
+                        cell.number_format = "DD/MM/YYYY"
+
+                ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 42)
+
     return output.getvalue()
 
 
@@ -145,6 +183,8 @@ with st.sidebar:
             contado_bytes = up_cont.getvalue()
 
 corte_ts = pd.to_datetime(fecha_corte)
+export_global: dict[str, pd.DataFrame] = {}
+
 tab_credito, tab_contado = st.tabs(["Crédito", "Contado"])
 
 with tab_credito:
@@ -215,16 +255,19 @@ with tab_credito:
         st.markdown("### Detalle")
         st.dataframe(df_vista[cols_show], use_container_width=True, hide_index=True)
 
+        credito_sheets = {
+            "Resumen_Mensual": resumen_mensual,
+            "Clientes": resumen_clientes,
+            "Detalle": df_vista[cols_show],
+        }
+        export_global["Credito_Mensual"] = resumen_mensual
+        export_global["Credito_Clientes"] = resumen_clientes
+        export_global["Credito_Detalle"] = df_vista[cols_show]
+
         st.download_button(
             "Exportar Crédito a Excel",
-            data=build_excel_report(
-                {
-                    "Resumen_Mensual": resumen_mensual,
-                    "Clientes": resumen_clientes,
-                    "Detalle": df_vista[cols_show],
-                }
-            ),
-            file_name=f"Informe_Credito_{mes_sel}.xlsx",
+            data=build_excel_report(credito_sheets),
+            file_name=f"Informe_Credito_{mes_sel}_{fecha_corte}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
 
@@ -264,21 +307,30 @@ with tab_contado:
 
         df_ct_v = df_ct_v.copy()
         df_ct_v["Días desde último mov."] = (corte_ts - df_ct_v["Fecha Último Movimiento / Factura"]).dt.days
+        df_ct_sorted = df_ct_v.sort_values("Saldo / Deuda Total", ascending=False)
 
         m1, m2, m3 = st.columns(3)
         m1.metric("Deuda total contado (€)", f"{df_ct_v['Saldo / Deuda Total'].sum():,.2f}")
         m2.metric("Clientes", f"{df_ct_v['Código Cliente'].nunique()}")
         m3.metric("Saldo máximo (€)", f"{df_ct_v['Saldo / Deuda Total'].max() if len(df_ct_v) else 0:,.2f}")
 
-        st.dataframe(
-            df_ct_v.sort_values("Saldo / Deuda Total", ascending=False),
-            use_container_width=True,
-            hide_index=True,
-        )
+        st.dataframe(df_ct_sorted, use_container_width=True, hide_index=True)
+
+        contado_sheets = {"Contado": df_ct_sorted}
+        export_global["Contado_Detalle"] = df_ct_sorted
 
         st.download_button(
             "Exportar Contado a Excel",
-            data=build_excel_report({"Contado": df_ct_v}),
-            file_name=f"Informe_Contado_{mes_ct_sel}.xlsx",
+            data=build_excel_report(contado_sheets),
+            file_name=f"Informe_Contado_{mes_ct_sel}_{fecha_corte}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
+
+if export_global:
+    st.divider()
+    st.download_button(
+        "Exportar todo (Crédito + Contado) a Excel",
+        data=build_excel_report(export_global),
+        file_name=f"Informe_Deuda_Completo_{fecha_corte}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
