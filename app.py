@@ -106,14 +106,6 @@ resumen_mensual = (
     .sort_values(col_mes)
 )
 
-st.subheader(f"Comparativa mensual (por {campo_fecha})")
-fig = go.Figure()
-fig.add_bar(name="Saldo neto (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Saldo_Neto"])
-fig.add_bar(name="Deuda bruta (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Deuda_Bruta"])
-fig.add_bar(name="Vencida (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Vencida"])
-fig.update_layout(barmode="group", xaxis_title="Mes", yaxis_title="Euros (€)")
-st.plotly_chart(fig, use_container_width=True)
-
 df_vista = df_base.copy() if mes_sel == "Todos los meses" else df_base[df_base[col_mes] == mes_sel].copy()
 
 neto = df_vista["Saldo Pendiente"].sum()
@@ -169,3 +161,12 @@ st.download_button(
     file_name=nombre_archivo,
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 )
+
+st.divider()
+st.subheader(f"Comparativa mensual (por {campo_fecha})")
+fig = go.Figure()
+fig.add_bar(name="Saldo neto (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Saldo_Neto"])
+fig.add_bar(name="Deuda bruta (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Deuda_Bruta"])
+fig.add_bar(name="Vencida (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Vencida"])
+fig.update_layout(barmode="group", xaxis_title="Mes", yaxis_title="Euros (€)")
+st.plotly_chart(fig, use_container_width=True)
