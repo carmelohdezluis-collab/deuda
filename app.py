@@ -129,4 +129,43 @@ k3.metric("Abonos (€)", f"{abonos:,.2f}")
 k4.metric("Vencida (€)", f"{vencida:,.2f}")
 
 resumen_clientes = (
-    df_vista.groupby(["Código Cliente", "Nombre Cliente", "Nombre
+    df_vista.groupby(["Código Cliente", "Nombre Cliente", "Nombre Comercial"], as_index=False)
+    .agg(
+        Facturas=("Nº Factura", "count"),
+        Saldo_Neto=("Saldo Pendiente", "sum"),
+        Prox_Vencimiento=("Fecha Vencimiento", "min"),
+    )
+    .sort_values("Saldo_Neto", ascending=False)
+)
+
+st.markdown("### Resumen por cliente")
+st.dataframe(resumen_clientes, use_container_width=True, hide_index=True)
+
+st.markdown("### Detalle de facturas y fechas")
+cols_show = [
+    col_mes,
+    "Código Cliente",
+    "Nombre Cliente",
+    "Nombre Comercial",
+    "Condición de Pago",
+    "Nº Factura",
+    "Fecha Factura",
+    "Fecha Vencimiento",
+    "Días Vencida",
+    "Estado",
+    "Saldo Pendiente",
+]
+st.dataframe(
+    df_vista[cols_show].sort_values(["Fecha Vencimiento", "Saldo Pendiente"], ascending=[True, False]),
+    use_container_width=True,
+    hide_index=True,
+)
+
+excel_bytes = build_excel_report(df_vista[cols_show], resumen_clientes, resumen_mensual, mes_sel)
+nombre_archivo = "Informe_Deuda_Todos_los_meses.xlsx" if mes_sel == "Todos los meses" else f"Informe_Deuda_{mes_sel}.xlsx"
+st.download_button(
+    label=f"Exportar informe ({mes_sel}) a Excel",
+    data=excel_bytes,
+    file_name=nombre_archivo,
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+)
