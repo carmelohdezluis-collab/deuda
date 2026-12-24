@@ -42,6 +42,14 @@ def parse_euro_series(s: pd.Series) -> pd.Series:
     return pd.to_numeric(limpio, errors="coerce").fillna(0.0)
 
 
+def date_column_config(df: pd.DataFrame) -> dict:
+    cfg = {}
+    for col in df.columns:
+        if "fecha" in col.lower() or pd.api.types.is_datetime64_any_dtype(df[col]):
+            cfg[col] = st.column_config.DateColumn(col, format="DD/MM/YYYY")
+    return cfg
+
+
 @st.cache_data(ttl=300)
 def load_drive_excel(file_id: str, cache_buster: int) -> bytes:
     url = f"https://drive.google.com/uc?export=download&id={file_id}"
@@ -106,7 +114,7 @@ def build_excel_report(sheets: dict[str, pd.DataFrame]) -> bytes:
                     series_dt = df_export[col]
                     if getattr(series_dt.dt, "tz", None) is not None:
                         series_dt = series_dt.dt.tz_localize(None)
-                    df_export[col] = series_dt.dt.normalize()
+                    df_export[col] = series_dt.dt.date
 
             df_export.to_excel(writer, sheet_name=sheet_name, index=False)
             ws = writer.sheets[sheet_name]
@@ -275,21 +283,36 @@ with tab_credito:
             )
             .sort_values("Saldo_Neto", ascending=False)
         )
+        resumen_clientes["Prox_Vencimiento"] = resumen_clientes["Prox_Vencimiento"].dt.date
         st.markdown("### Resumen por cliente")
-        st.dataframe(resumen_clientes, use_container_width=True, hide_index=True)
+        st.dataframe(
+            resumen_clientes,
+            use_container_width=True,
+            hide_index=True,
+            column_config=date_column_config(resumen_clientes),
+        )
 
         cols_show = [col_mes] + CREDITO_COLS + ["Días Vencida", "Estado"]
+        df_vista_show = df_vista[cols_show].copy()
+        df_vista_show["Fecha Factura"] = df_vista_show["Fecha Factura"].dt.date
+        df_vista_show["Fecha Vencimiento"] = df_vista_show["Fecha Vencimiento"].dt.date
+
         st.markdown("### Detalle")
-        st.dataframe(df_vista[cols_show], use_container_width=True, hide_index=True)
+        st.dataframe(
+            df_vista_show,
+            use_container_width=True,
+            hide_index=True,
+            column_config=date_column_config(df_vista_show),
+        )
 
         credito_sheets = {
             "Resumen_Mensual": resumen_mensual,
             "Clientes": resumen_clientes,
-            "Detalle": df_vista[cols_show],
+            "Detalle": df_vista_show,
         }
         export_global["Credito_Mensual"] = resumen_mensual
         export_global["Credito_Clientes"] = resumen_clientes
-        export_global["Credito_Detalle"] = df_vista[cols_show]
+        export_global["Credito_Detalle"] = df_vista_show
 
         st.download_button(
             "Exportar Crédito a Excel",
@@ -355,14 +378,20 @@ with tab_contado:
 
         df_ct_v = df_ct_v.copy()
         df_ct_v["Días desde último mov."] = (corte_ts - df_ct_v["Fecha Último Movimiento / Factura"]).dt.days
-        df_ct_sorted = df_ct_v.sort_values("Saldo / Deuda Total", ascending=False)
+        df_ct_sorted = df_ct_v.sort_values("Saldo / Deuda Total", ascending=False).copy()
+        df_ct_sorted["Fecha Último Movimiento / Factura"] = df_ct_sorted["Fecha Último Movimiento / Factura"].dt.date
 
         m1, m2, m3 = st.columns(3)
         m1.metric("Deuda total contado (€)", f"{df_ct_v['Saldo / Deuda Total'].sum():,.2f}")
         m2.metric("Clientes", f"{df_ct_v['Código Cliente'].nunique()}")
         m3.metric("Saldo máximo (€)", f"{df_ct_v['Saldo / Deuda Total'].max() if len(df_ct_v) else 0:,.2f}")
 
-        st.dataframe(df_ct_sorted, use_container_width=True, hide_index=True)
+        st.dataframe(
+            df_ct_sorted,
+            use_container_width=True,
+            hide_index=True,
+            column_config=date_column_config(df_ct_sorted),
+        )
 
         contado_sheets = {"Contado": df_ct_sorted}
         export_global["Contado_Detalle"] = df_ct_sorted
