@@ -1,0 +1,28 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Entornos virtuales
+.venv/
+venv/
+ENV/
+env/
+
+# Datos reales de clientes (NO subir a GitHub)
+*.xlsx
+*.xls
+*.csv
+data/
+exports/
+Informe_Deuda_*.xlsx
+
+# Configuraciones locales / secretos
+.env
+.streamlit/secrets.toml
+
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
