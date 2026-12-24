@@ -4,10 +4,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(page_title="Informe Mensual Deuda Crédito", layout="wide")
-st.title("Informe Mensual de Deuda a Crédito")
+st.set_page_config(page_title="Informe Deuda Crédito y Contado", layout="wide")
+st.title("Informe de Deuda: Crédito y Contado")
 
-REQUIRED_COLS = [
+CREDITO_COLS = [
     "Código Cliente",
     "Nombre Cliente",
     "Nombre Comercial",
@@ -18,155 +18,233 @@ REQUIRED_COLS = [
     "Saldo Pendiente",
 ]
 
+CONTADO_COLS = [
+    "Código Cliente",
+    "Nombre Cliente",
+    "Nombre Comercial",
+    "Condición de Pago",
+    "Saldo / Deuda Total",
+    "Fecha Último Movimiento / Factura",
+]
+
+
+def parse_euro_series(s: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(s):
+        return pd.to_numeric(s, errors="coerce").fillna(0.0)
+    limpio = (
+        s.astype(str)
+        .str.replace("€", "", regex=False)
+        .str.replace(" ", "", regex=False)
+        .str.replace(".", "", regex=False)
+        .str.replace(",", ".", regex=False)
+    )
+    return pd.to_numeric(limpio, errors="coerce").fillna(0.0)
+
+
+@st.cache_data(ttl=300)
+def load_drive_excel(file_id: str, cache_buster: int) -> bytes:
+    url = f"https://drive.google.com/uc?export=download&id={file_id}"
+    resp = pd.io.common.urlopen(url)
+    return resp.read()
+
 
 @st.cache_data
-def load_excel(file_bytes: bytes) -> pd.DataFrame:
+def parse_credito(file_bytes: bytes) -> pd.DataFrame:
     df = pd.read_excel(BytesIO(file_bytes), sheet_name=0)
-    missing = [c for c in REQUIRED_COLS if c not in df.columns]
+    missing = [c for c in CREDITO_COLS if c not in df.columns]
     if missing:
-        raise ValueError(f"Faltan columnas: {missing}")
-
+        raise ValueError(f"Crédito - faltan columnas: {missing}")
     df = df.copy()
-    df["Fecha Factura"] = pd.to_datetime(df["Fecha Factura"], errors="coerce")
-    df["Fecha Vencimiento"] = pd.to_datetime(df["Fecha Vencimiento"], errors="coerce")
-    df["Saldo Pendiente"] = pd.to_numeric(df["Saldo Pendiente"], errors="coerce").fillna(0.0)
+    df["Fecha Factura"] = pd.to_datetime(df["Fecha Factura"], errors="coerce", dayfirst=True)
+    df["Fecha Vencimiento"] = pd.to_datetime(df["Fecha Vencimiento"], errors="coerce", dayfirst=True)
+    df["Saldo Pendiente"] = parse_euro_series(df["Saldo Pendiente"])
     df["Mes Factura"] = df["Fecha Factura"].dt.to_period("M").astype(str)
     df["Mes Vencimiento"] = df["Fecha Vencimiento"].dt.to_period("M").astype(str)
     return df
 
 
-def build_excel_report(
-    df_filtrado: pd.DataFrame,
-    resumen_clientes: pd.DataFrame,
-    resumen_mensual: pd.DataFrame,
-    etiqueta_mes: str,
-) -> bytes:
+@st.cache_data
+def parse_contado(file_bytes: bytes) -> pd.DataFrame:
+    df = pd.read_excel(BytesIO(file_bytes), sheet_name=0)
+    df.columns = [str(c).strip() for c in df.columns]
+    missing = [c for c in CONTADO_COLS if c not in df.columns]
+    if missing:
+        raise ValueError(f"Contado - faltan columnas: {missing}")
+    df = df.copy()
+    df["Fecha Último Movimiento / Factura"] = pd.to_datetime(
+        df["Fecha Último Movimiento / Factura"], errors="coerce", dayfirst=True
+    )
+    df["Saldo / Deuda Total"] = parse_euro_series(df["Saldo / Deuda Total"])
+    df["Mes Movimiento"] = df["Fecha Último Movimiento / Factura"].dt.to_period("M").astype(str)
+    return df
+
+
+def build_excel_report(sheets: dict[str, pd.DataFrame]) -> bytes:
     output = BytesIO()
-    hoja_detalle = f"Detalle_{etiqueta_mes[:7]}" if etiqueta_mes != "Todos los meses" else "Detalle_Todos"
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        resumen_mensual.to_excel(writer, sheet_name="Resumen_Mensual", index=False)
-        resumen_clientes.to_excel(writer, sheet_name="Resumen_Clientes", index=False)
-        df_filtrado.to_excel(writer, sheet_name=hoja_detalle[:31], index=False)
+        for name, frame in sheets.items():
+            frame.to_excel(writer, sheet_name=name[:31], index=False)
     return output.getvalue()
 
 
+if "drive_refresh" not in st.session_state:
+    st.session_state.drive_refresh = 0
+
+drive_cfg = st.secrets.get("drive", {})
+credito_id = drive_cfg.get("credito_file_id", "")
+contado_id = drive_cfg.get("contado_file_id", "")
+
 with st.sidebar:
-    st.header("Filtros")
-    uploaded = st.file_uploader("Sube tu Excel actualizado (.xlsx)", type=["xlsx"])
+    st.header("Origen de datos")
+    modo = st.radio("Fuente", ["Google Drive (automático)", "Subir Excel manual"], index=0 if (credito_id or contado_id) else 1)
+    fecha_corte = st.date_input("Fecha de corte", value=pd.Timestamp("2026-12-24"))
 
-    if not uploaded:
-        st.info("Sube `Deuda_credito.xlsx` para ver el informe.")
-        st.stop()
+    credito_bytes = None
+    contado_bytes = None
 
-    df = load_excel(uploaded.getvalue())
+    if modo == "Google Drive (automático)":
+        if st.button("Actualizar desde Drive ahora"):
+            st.cache_data.clear()
+            st.session_state.drive_refresh += 1
+            st.rerun()
 
-    campo_fecha = st.radio(
-        "Agrupar meses por",
-        ["Fecha Factura", "Fecha Vencimiento"],
-        index=0,
-    )
-    col_mes = "Mes Factura" if campo_fecha == "Fecha Factura" else "Mes Vencimiento"
-
-    meses = sorted(df[col_mes].dropna().unique())
-    opciones_mes = ["Todos los meses"] + meses
-    mes_sel = st.selectbox("Mes", opciones_mes, index=0)
-
-    fecha_corte = st.date_input("Fecha de corte para vencimientos", value=pd.Timestamp("2026-12-24"))
-
-    clientes = sorted(df["Nombre Cliente"].dropna().unique())
-    clientes_sel = st.multiselect("Cliente", clientes)
-
-    condiciones = sorted(df["Condición de Pago"].dropna().unique())
-    cond_sel = st.multiselect("Condición de pago", condiciones)
-
-df_base = df.copy()
-if clientes_sel:
-    df_base = df_base[df_base["Nombre Cliente"].isin(clientes_sel)]
-if cond_sel:
-    df_base = df_base[df_base["Condición de Pago"].isin(cond_sel)]
+        if credito_id:
+            try:
+                credito_bytes = load_drive_excel(credito_id, st.session_state.drive_refresh)
+            except Exception as e:
+                st.error(f"Error cargando Crédito desde Drive: {e}")
+        if contado_id:
+            try:
+                contado_bytes = load_drive_excel(contado_id, st.session_state.drive_refresh)
+            except Exception as e:
+                st.error(f"Error cargando Contado desde Drive: {e}")
+    else:
+        up_cred = st.file_uploader("Excel Crédito (.xlsx)", type=["xlsx"], key="up_cred")
+        up_cont = st.file_uploader("Excel Contado (.xlsx)", type=["xlsx"], key="up_cont")
+        if up_cred:
+            credito_bytes = up_cred.getvalue()
+        if up_cont:
+            contado_bytes = up_cont.getvalue()
 
 corte_ts = pd.to_datetime(fecha_corte)
-df_base["Días Vencida"] = (corte_ts - df_base["Fecha Vencimiento"]).dt.days
-df_base["Estado"] = np.where(
-    df_base["Saldo Pendiente"] < 0,
-    "Abono",
-    np.where(df_base["Días Vencida"] > 0, "Vencida", "Por vencer"),
-)
+tab_credito, tab_contado = st.tabs(["Crédito", "Contado"])
 
-resumen_mensual = (
-    df_base.groupby(col_mes, as_index=False)
-    .agg(
-        Facturas=("Nº Factura", "count"),
-        Clientes=("Código Cliente", "nunique"),
-        Saldo_Neto=("Saldo Pendiente", "sum"),
-        Deuda_Bruta=("Saldo Pendiente", lambda s: s[s > 0].sum()),
-        Abonos=("Saldo Pendiente", lambda s: s[s < 0].sum()),
-        Vencida=("Saldo Pendiente", lambda s: s[(s > 0) & (df_base.loc[s.index, "Estado"] == "Vencida")].sum()),
-    )
-    .sort_values(col_mes)
-)
+with tab_credito:
+    if not credito_bytes:
+        st.info("Configura `credito_file_id` en Secrets o sube el Excel de crédito.")
+    else:
+        df_c = parse_credito(credito_bytes)
+        with st.expander("Filtros Crédito", expanded=True):
+            c1, c2, c3, c4 = st.columns(4)
+            campo_fecha = c1.radio("Agrupar meses por", ["Fecha Factura", "Fecha Vencimiento"], key="c_campo")
+            col_mes = "Mes Factura" if campo_fecha == "Fecha Factura" else "Mes Vencimiento"
+            meses = ["Todos los meses"] + sorted(df_c[col_mes].dropna().unique())
+            mes_sel = c2.selectbox("Mes", meses, key="c_mes")
+            clientes_sel = c3.multiselect("Cliente", sorted(df_c["Nombre Cliente"].dropna().unique()), key="c_cli")
+            cond_sel = c4.multiselect("Condición de pago", sorted(df_c["Condición de Pago"].dropna().unique()), key="c_cond")
 
-df_vista = df_base.copy() if mes_sel == "Todos los meses" else df_base[df_base[col_mes] == mes_sel].copy()
+        df_base = df_c.copy()
+        if clientes_sel:
+            df_base = df_base[df_base["Nombre Cliente"].isin(clientes_sel)]
+        if cond_sel:
+            df_base = df_base[df_base["Condición de Pago"].isin(cond_sel)]
 
-neto = df_vista["Saldo Pendiente"].sum()
-bruta = df_vista.loc[df_vista["Saldo Pendiente"] > 0, "Saldo Pendiente"].sum()
-abonos = df_vista.loc[df_vista["Saldo Pendiente"] < 0, "Saldo Pendiente"].sum()
-vencida = df_vista.loc[df_vista["Estado"] == "Vencida", "Saldo Pendiente"].sum()
+        df_base["Días Vencida"] = (corte_ts - df_base["Fecha Vencimiento"]).dt.days
+        df_base["Estado"] = np.where(
+            df_base["Saldo Pendiente"] < 0,
+            "Abono",
+            np.where(df_base["Días Vencida"] > 0, "Vencida", "Por vencer"),
+        )
 
-st.subheader(f"Informe: {mes_sel}")
-k1, k2, k3, k4 = st.columns(4)
-k1.metric("Saldo neto (€)", f"{neto:,.2f}")
-k2.metric("Deuda bruta (€)", f"{bruta:,.2f}")
-k3.metric("Abonos (€)", f"{abonos:,.2f}")
-k4.metric("Vencida (€)", f"{vencida:,.2f}")
+        resumen_mensual = (
+            df_base.groupby(col_mes, as_index=False)
+            .agg(
+                Facturas=("Nº Factura", "count"),
+                Clientes=("Código Cliente", "nunique"),
+                Saldo_Neto=("Saldo Pendiente", "sum"),
+                Deuda_Bruta=("Saldo Pendiente", lambda s: s[s > 0].sum()),
+                Vencida=("Saldo Pendiente", lambda s: s[(s > 0) & (df_base.loc[s.index, "Estado"] == "Vencida")].sum()),
+            )
+            .sort_values(col_mes)
+        )
 
-resumen_clientes = (
-    df_vista.groupby(["Código Cliente", "Nombre Cliente", "Nombre Comercial"], as_index=False)
-    .agg(
-        Facturas=("Nº Factura", "count"),
-        Saldo_Neto=("Saldo Pendiente", "sum"),
-        Prox_Vencimiento=("Fecha Vencimiento", "min"),
-    )
-    .sort_values("Saldo_Neto", ascending=False)
-)
+        df_vista = df_base.copy() if mes_sel == "Todos los meses" else df_base[df_base[col_mes] == mes_sel].copy()
 
-st.markdown("### Resumen por cliente")
-st.dataframe(resumen_clientes, use_container_width=True, hide_index=True)
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Saldo neto (€)", f"{df_vista['Saldo Pendiente'].sum():,.2f}")
+        k2.metric("Deuda bruta (€)", f"{df_vista.loc[df_vista['Saldo Pendiente'] > 0, 'Saldo Pendiente'].sum():,.2f}")
+        k3.metric("Abonos (€)", f"{df_vista.loc[df_vista['Saldo Pendiente'] < 0, 'Saldo Pendiente'].sum():,.2f}")
+        k4.metric("Vencida (€)", f"{df_vista.loc[df_vista['Estado'] == 'Vencida', 'Saldo Pendiente'].sum():,.2f}")
 
-st.markdown("### Detalle de facturas y fechas")
-cols_show = [
-    col_mes,
-    "Código Cliente",
-    "Nombre Cliente",
-    "Nombre Comercial",
-    "Condición de Pago",
-    "Nº Factura",
-    "Fecha Factura",
-    "Fecha Vencimiento",
-    "Días Vencida",
-    "Estado",
-    "Saldo Pendiente",
-]
-st.dataframe(
-    df_vista[cols_show].sort_values(["Fecha Vencimiento", "Saldo Pendiente"], ascending=[True, False]),
-    use_container_width=True,
-    hide_index=True,
-)
+        resumen_clientes = (
+            df_vista.groupby(["Código Cliente", "Nombre Cliente", "Nombre Comercial"], as_index=False)
+            .agg(
+                Facturas=("Nº Factura", "count"),
+                Saldo_Neto=("Saldo Pendiente", "sum"),
+                Prox_Vencimiento=("Fecha Vencimiento", "min"),
+            )
+            .sort_values("Saldo_Neto", ascending=False)
+        )
+        st.markdown("### Resumen por cliente")
+        st.dataframe(resumen_clientes, use_container_width=True, hide_index=True)
 
-excel_bytes = build_excel_report(df_vista[cols_show], resumen_clientes, resumen_mensual, mes_sel)
-nombre_archivo = "Informe_Deuda_Todos_los_meses.xlsx" if mes_sel == "Todos los meses" else f"Informe_Deuda_{mes_sel}.xlsx"
-st.download_button(
-    label=f"Exportar informe ({mes_sel}) a Excel",
-    data=excel_bytes,
-    file_name=nombre_archivo,
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-)
+        cols_show = [col_mes] + CREDITO_COLS + ["Días Vencida", "Estado"]
+        st.markdown("### Detalle")
+        st.dataframe(df_vista[cols_show], use_container_width=True, hide_index=True)
 
-st.divider()
-st.subheader(f"Comparativa mensual (por {campo_fecha})")
-fig = go.Figure()
-fig.add_bar(name="Saldo neto (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Saldo_Neto"])
-fig.add_bar(name="Deuda bruta (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Deuda_Bruta"])
-fig.add_bar(name="Vencida (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Vencida"])
-fig.update_layout(barmode="group", xaxis_title="Mes", yaxis_title="Euros (€)")
-st.plotly_chart(fig, use_container_width=True)
+        st.download_button(
+            "Exportar Crédito a Excel",
+            data=build_excel_report({"Resumen_Mensual": resumen_mensual, "Clientes": resumen_clientes, "Detalle": df_vista[cols_show]}),
+            file_name=f"Informe_Credito_{mes_sel}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+        st.divider()
+        st.subheader(f"Comparativa mensual (por {campo_fecha})")
+        fig = go.Figure()
+        fig.add_bar(name="Saldo neto (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Saldo_Neto"])
+        fig.add_bar(name="Deuda bruta (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Deuda_Bruta"])
+        fig.add_bar(name="Vencida (€)", x=resumen_mensual[col_mes], y=resumen_mensual["Vencida"])
+        fig.update_layout(barmode="group", xaxis_title="Mes", yaxis_title="Euros (€)")
+        st.plotly_chart(fig, use_container_width=True)
+
+with tab_contado:
+    if not contado_bytes:
+        st.info("Configura `contado_file_id` en Secrets o sube el Excel de contado.")
+    else:
+        df_ct = parse_contado(contado_bytes)
+        with st.expander("Filtros Contado", expanded=True):
+            f1, f2, f3 = st.columns(3)
+            meses_ct = ["Todos los meses"] + sorted(df_ct["Mes Movimiento"].dropna().unique())
+            mes_ct_sel = f1.selectbox("Mes último movimiento", meses_ct, key="ct_mes")
+            cli_ct_sel = f2.multiselect("Cliente", sorted(df_ct["Nombre Cliente"].dropna().unique()), key="ct_cli")
+            solo_pend = f3.checkbox("Solo saldo > 0", value=False, key="ct_pend")
+
+        df_ct_v = df_ct.copy()
+        if mes_ct_sel != "Todos los meses":
+            df_ct_v = df_ct_v[df_ct_v["Mes Movimiento"] == mes_ct_sel]
+        if cli_ct_sel:
+            df_ct_v = df_ct_v[df_ct_v["Nombre Cliente"].isin(cli_ct_sel)]
+        if solo_pend:
+            df_ct_v = df_ct_v[df_ct_v["Saldo / Deuda Total"] > 0]
+
+        df_ct_v = df_ct_v.copy()
+        df_ct_v["Días desde último mov."] = (corte_ts - df_ct_v["Fecha Último Movimiento / Factura"]).dt.days
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Deuda total contado (€)", f"{df_ct_v['Saldo / Deuda Total'].sum():,.2f}")
+        m2.metric("Clientes", f"{df_ct_v['Código Cliente'].nunique()}")
+        m3.metric("Saldo máximo (€)", f"{df_ct_v['Saldo / Deuda Total'].max() if len(df_ct_v) else 0:,.2f}")
+
+        st.dataframe(
+            df_ct_v.sort_values("Saldo / Deuda Total", ascending=False),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.download_button(
+            "Exportar Contado a Excel",
+            data=build_excel_report({"Contado": df_ct_v}),
+            file_name=f"Informe_Contado_{mes_ct_sel}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
