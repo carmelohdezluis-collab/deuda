@@ -44,13 +44,25 @@ def parse_euro_series(s: pd.Series) -> pd.Series:
 @st.cache_data(ttl=300)
 def load_drive_excel(file_id: str, cache_buster: int) -> bytes:
     url = f"https://drive.google.com/uc?export=download&id={file_id}"
-    resp = pd.io.common.urlopen(url)
-    return resp.read()
+    with pd.io.common.urlopen(url) as resp:
+        data = resp.read()
+
+    if data.startswith(b"PK"):
+        return data
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ValueError("El archivo en Drive es un .xls antiguo (no .xlsx); guárdalo como .xlsx.")
+    raise ValueError(
+        "Google Drive no devolvió un .xlsx válido (probablemente HTML de permisos o aviso de descarga). "
+        "Revisa que el archivo esté compartido como lector y que el ID en Secrets sea correcto."
+    )
 
 
 @st.cache_data
 def parse_credito(file_bytes: bytes) -> pd.DataFrame:
-    df = pd.read_excel(BytesIO(file_bytes), sheet_name=0)
+    if not file_bytes.startswith(b"PK"):
+        raise ValueError("El archivo de Crédito no es un .xlsx válido.")
+    df = pd.read_excel(BytesIO(file_bytes), sheet_name=0, engine="openpyxl")
+    df.columns = [str(c).strip() for c in df.columns]
     missing = [c for c in CREDITO_COLS if c not in df.columns]
     if missing:
         raise ValueError(f"Crédito - faltan columnas: {missing}")
@@ -65,7 +77,9 @@ def parse_credito(file_bytes: bytes) -> pd.DataFrame:
 
 @st.cache_data
 def parse_contado(file_bytes: bytes) -> pd.DataFrame:
-    df = pd.read_excel(BytesIO(file_bytes), sheet_name=0)
+    if not file_bytes.startswith(b"PK"):
+        raise ValueError("El archivo de Contado no es un .xlsx válido.")
+    df = pd.read_excel(BytesIO(file_bytes), sheet_name=0, engine="openpyxl")
     df.columns = [str(c).strip() for c in df.columns]
     missing = [c for c in CONTADO_COLS if c not in df.columns]
     if missing:
@@ -91,12 +105,16 @@ if "drive_refresh" not in st.session_state:
     st.session_state.drive_refresh = 0
 
 drive_cfg = st.secrets.get("drive", {})
-credito_id = drive_cfg.get("credito_file_id", "")
-contado_id = drive_cfg.get("contado_file_id", "")
+credito_id = str(drive_cfg.get("credito_file_id", "")).strip()
+contado_id = str(drive_cfg.get("contado_file_id", "")).strip()
 
 with st.sidebar:
     st.header("Origen de datos")
-    modo = st.radio("Fuente", ["Google Drive (automático)", "Subir Excel manual"], index=0 if (credito_id or contado_id) else 1)
+    modo = st.radio(
+        "Fuente",
+        ["Google Drive (automático)", "Subir Excel manual"],
+        index=0 if (credito_id or contado_id) else 1,
+    )
     fecha_corte = st.date_input("Fecha de corte", value=pd.Timestamp("2026-12-24"))
 
     credito_bytes = None
@@ -133,7 +151,12 @@ with tab_credito:
     if not credito_bytes:
         st.info("Configura `credito_file_id` en Secrets o sube el Excel de crédito.")
     else:
-        df_c = parse_credito(credito_bytes)
+        try:
+            df_c = parse_credito(credito_bytes)
+        except Exception as e:
+            st.error(f"Error al procesar Crédito: {e}")
+            st.stop()
+
         with st.expander("Filtros Crédito", expanded=True):
             c1, c2, c3, c4 = st.columns(4)
             campo_fecha = c1.radio("Agrupar meses por", ["Fecha Factura", "Fecha Vencimiento"], key="c_campo")
@@ -194,7 +217,13 @@ with tab_credito:
 
         st.download_button(
             "Exportar Crédito a Excel",
-            data=build_excel_report({"Resumen_Mensual": resumen_mensual, "Clientes": resumen_clientes, "Detalle": df_vista[cols_show]}),
+            data=build_excel_report(
+                {
+                    "Resumen_Mensual": resumen_mensual,
+                    "Clientes": resumen_clientes,
+                    "Detalle": df_vista[cols_show],
+                }
+            ),
             file_name=f"Informe_Credito_{mes_sel}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
@@ -212,7 +241,12 @@ with tab_contado:
     if not contado_bytes:
         st.info("Configura `contado_file_id` en Secrets o sube el Excel de contado.")
     else:
-        df_ct = parse_contado(contado_bytes)
+        try:
+            df_ct = parse_contado(contado_bytes)
+        except Exception as e:
+            st.error(f"Error al procesar Contado: {e}")
+            st.stop()
+
         with st.expander("Filtros Contado", expanded=True):
             f1, f2, f3 = st.columns(3)
             meses_ct = ["Todos los meses"] + sorted(df_ct["Mes Movimiento"].dropna().unique())
