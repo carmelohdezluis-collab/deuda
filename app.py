@@ -182,6 +182,8 @@ with st.sidebar:
         if up_cont:
             contado_bytes = up_cont.getvalue()
 
+    export_sidebar_slot = st.container()
+
 corte_ts = pd.to_datetime(fecha_corte)
 export_global: dict[str, pd.DataFrame] = {}
 
@@ -198,19 +200,44 @@ with tab_credito:
             st.stop()
 
         with st.expander("Filtros Crédito", expanded=True):
-            c1, c2, c3, c4 = st.columns(4)
+            c1, c2, c3, c4, c5 = st.columns(5)
             campo_fecha = c1.radio("Agrupar meses por", ["Fecha Factura", "Fecha Vencimiento"], key="c_campo")
             col_mes = "Mes Factura" if campo_fecha == "Fecha Factura" else "Mes Vencimiento"
             meses = ["Todos los meses"] + sorted(df_c[col_mes].dropna().unique())
             mes_sel = c2.selectbox("Mes", meses, key="c_mes")
-            clientes_sel = c3.multiselect("Cliente", sorted(df_c["Nombre Cliente"].dropna().unique()), key="c_cli")
-            cond_sel = c4.multiselect("Condición de pago", sorted(df_c["Condición de Pago"].dropna().unique()), key="c_cond")
+            clientes_sel = c3.multiselect(
+                "Nombre Cliente",
+                sorted(df_c["Nombre Cliente"].dropna().unique()),
+                key="c_cli",
+            )
+            comercial_sel = c4.multiselect(
+                "Nombre Comercial",
+                sorted(df_c["Nombre Comercial"].dropna().unique()),
+                key="c_com",
+            )
+            cond_sel = c5.multiselect(
+                "Condición de pago",
+                sorted(df_c["Condición de Pago"].dropna().unique()),
+                key="c_cond",
+            )
+            buscar_c = st.text_input(
+                "Buscar en Nombre Cliente o Nombre Comercial",
+                key="c_buscar",
+            ).strip().lower()
 
         df_base = df_c.copy()
         if clientes_sel:
             df_base = df_base[df_base["Nombre Cliente"].isin(clientes_sel)]
+        if comercial_sel:
+            df_base = df_base[df_base["Nombre Comercial"].isin(comercial_sel)]
         if cond_sel:
             df_base = df_base[df_base["Condición de Pago"].isin(cond_sel)]
+        if buscar_c:
+            mask_c = (
+                df_base["Nombre Cliente"].astype(str).str.lower().str.contains(buscar_c, na=False)
+                | df_base["Nombre Comercial"].astype(str).str.lower().str.contains(buscar_c, na=False)
+            )
+            df_base = df_base[mask_c]
 
         df_base["Días Vencida"] = (corte_ts - df_base["Fecha Vencimiento"]).dt.days
         df_base["Estado"] = np.where(
@@ -291,19 +318,40 @@ with tab_contado:
             st.stop()
 
         with st.expander("Filtros Contado", expanded=True):
-            f1, f2, f3 = st.columns(3)
+            f1, f2, f3, f4 = st.columns(4)
             meses_ct = ["Todos los meses"] + sorted(df_ct["Mes Movimiento"].dropna().unique())
             mes_ct_sel = f1.selectbox("Mes último movimiento", meses_ct, key="ct_mes")
-            cli_ct_sel = f2.multiselect("Cliente", sorted(df_ct["Nombre Cliente"].dropna().unique()), key="ct_cli")
-            solo_pend = f3.checkbox("Solo saldo > 0", value=False, key="ct_pend")
+            cli_ct_sel = f2.multiselect(
+                "Nombre Cliente",
+                sorted(df_ct["Nombre Cliente"].dropna().unique()),
+                key="ct_cli",
+            )
+            com_ct_sel = f3.multiselect(
+                "Nombre Comercial",
+                sorted(df_ct["Nombre Comercial"].dropna().unique()),
+                key="ct_com",
+            )
+            solo_pend = f4.checkbox("Solo saldo > 0", value=False, key="ct_pend")
+            buscar_ct = st.text_input(
+                "Buscar en Nombre Cliente o Nombre Comercial",
+                key="ct_buscar",
+            ).strip().lower()
 
         df_ct_v = df_ct.copy()
         if mes_ct_sel != "Todos los meses":
             df_ct_v = df_ct_v[df_ct_v["Mes Movimiento"] == mes_ct_sel]
         if cli_ct_sel:
             df_ct_v = df_ct_v[df_ct_v["Nombre Cliente"].isin(cli_ct_sel)]
+        if com_ct_sel:
+            df_ct_v = df_ct_v[df_ct_v["Nombre Comercial"].isin(com_ct_sel)]
         if solo_pend:
             df_ct_v = df_ct_v[df_ct_v["Saldo / Deuda Total"] > 0]
+        if buscar_ct:
+            mask_ct = (
+                df_ct_v["Nombre Cliente"].astype(str).str.lower().str.contains(buscar_ct, na=False)
+                | df_ct_v["Nombre Comercial"].astype(str).str.lower().str.contains(buscar_ct, na=False)
+            )
+            df_ct_v = df_ct_v[mask_ct]
 
         df_ct_v = df_ct_v.copy()
         df_ct_v["Días desde último mov."] = (corte_ts - df_ct_v["Fecha Último Movimiento / Factura"]).dt.days
@@ -327,10 +375,12 @@ with tab_contado:
         )
 
 if export_global:
-    st.divider()
-    st.download_button(
-        "Exportar todo (Crédito + Contado) a Excel",
-        data=build_excel_report(export_global),
-        file_name=f"Informe_Deuda_Completo_{fecha_corte}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
+    with export_sidebar_slot:
+        st.divider()
+        st.download_button(
+            "Exportar todo (Crédito + Contado)",
+            data=build_excel_report(export_global),
+            file_name=f"Informe_Deuda_Completo_{fecha_corte}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
